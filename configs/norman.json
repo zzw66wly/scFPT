@@ -1,0 +1,72 @@
+{
+  "paths": {
+    "data_path": "data/norman/fold0.pt",
+    "features_path": "data/norman/esm2_embeddings.pt",
+    "aux_features_path": "data/norman/genept_embeddings.pt",
+    "feature_aliases_path": "",
+    "run_dir": "runs/norman_fold0"
+  },
+  "model": {
+    "n_genes": 5029,
+    "width": 512,
+    "depth": 8,
+    "heads": 8,
+    "population_depth": 2,
+    "slots": 64,
+    "feature_dim": 5120,
+    "aux_feature_dim": 1536,
+    "population_dropout": 0.1,
+    "modality_dropout": 0.05,
+    "mean_hidden_dim": 1024,
+    "mean_num_queries": 8,
+    "mean_basis_dim": 128,
+    "mean_basis_orth_scale": 0.0,
+    "cis_head": true,
+    "additive_combo": true,
+    "synergy_gate": true,
+    "detach_mean_in_flow": true,
+    "nonneg_transport_rmax": 2.0,
+    "eval_ctrl_pool_anchor": true
+  },
+  "loss": {
+    "mean_mse_weight": 1.0,
+    "mean_rel_mse_weight": 0.15,
+    "mean_pearson_weight": 0.10,
+    "centered_delta_dir_weight": 0.03,
+    "cis_mse_weight": 0.10,
+    "single_anchor_weight": 1.0,
+    "synergy_gate_sparsity_weight": 0.02,
+    "endpoint_mse_weight": 1.0,
+    "energy_weight": 1.0,
+    "mmd_weight": 1.0,
+    "mmd_genes": 1000,
+    "gene_w1_weight": 1.0,
+    "clip_mean_consistency_weight": 0.15,
+    "heterogeneity_gate_sparsity_weight": 0.02,
+    "proximal_residual_weight": 0.10,
+    "ot_epsilon": 0.10,
+    "ot_iterations": 100,
+    "ot_subspace_genes": 512,
+    "ot_proximal_top_k": 512
+  },
+  "train": {
+    "epochs": 180,
+    "batch_size": 16,
+    "set_size": 128,
+    "lr": 5e-05,
+    "weight_decay": 0.01,
+    "grad_clip": 1.0,
+    "ema_decay": 0.999,
+    "condition_balanced_mean": false,
+    "clean_mean_context": true,
+    "device": "cuda",
+    "precision": "fp32",
+    "seed": 7,
+    "log_every": 50,
+    "save_every": 60
+  },
+  "hurdle": {
+    "enabled": true,
+    "gamma": 1.0
+  }
+}

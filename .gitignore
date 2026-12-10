@@ -1,0 +1,55 @@
+# Python bytecode & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets, tokens, credentials (NEVER commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*secret*
+*token*
+*credential*
+id_rsa*
+id_ed25519*
+.netrc
+.wandb/
+wandb/
+swanlog/
+
+# Large datasets, embeddings, checkpoints, and run outputs
+data/
+runs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.h5ad
+*.h5
+*.hdf5
+*.pickle
+*.pkl
+*.npz
+*.npy
+*.zip
+*.tar.gz
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
