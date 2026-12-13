@@ -31,16 +31,17 @@ from .model import scFPT
 
 
 class ModelEMA:
-    """Exponential moving average of trainable model parameters."""
+    """Exponential moving average of trainable model parameters (frozen buffers kept exact)."""
 
     def __init__(self, model: nn.Module, decay: float = 0.999) -> None:
         self.decay = float(decay)
+        self.param_names = {name for name, _ in model.named_parameters()}
         self.shadow = {k: v.detach().clone() for k, v in model.state_dict().items()}
 
     @torch.no_grad()
     def update(self, model: nn.Module) -> None:
         for k, v in model.state_dict().items():
-            if v.is_floating_point():
+            if k in self.param_names and v.is_floating_point():
                 self.shadow[k].mul_(self.decay).add_(v.detach(), alpha=1.0 - self.decay)
             else:
                 self.shadow[k].copy_(v)

@@ -30,6 +30,7 @@ scFPT/
 │   ├── trainer.py             # Fixed-budget epoch trainer with EMA weights
 │   └── metrics.py             # Exact full-cell Energy Distance, unbiased MMD², SW1, W1_gene, ZF-MAE
 ├── scripts/
+│   ├── prepare_pack.py        # Convert a preprocessed .h5ad dataset into an scFPT .pt pack
 │   ├── train.py               # Train scFPT from a JSON config
 │   ├── predict.py             # One-step inference + optional Hurdle export to .h5ad
 │   ├── apply_hurdle.py        # Apply standalone Poisson-Hurdle calibration to any baseline .h5ad
@@ -78,7 +79,19 @@ Each benchmark is stored as a lightweight `.pt` pack dictionary with keys:
 | `modes` | List of perturbation modes (e.g., `["CRISPRi"]` or `["CRISPRa"]`) |
 | `groups` | List of condition dicts: `{"split": "train"/"val"/"test", "context": int, "genes": [int, ...], "mode": int, "rows": LongTensor, "controls": LongTensor}` |
 
-Feature banks (`.pt`) store either `{"gene_vocab": [...], "embeddings": FloatTensor[N, D], "available": BoolTensor[N]}` or a `{name: vector}` dictionary. Update the relative paths under `"paths"` in `configs/*.json` to point to your local data directory.
+Feature banks (`.pt`) store either `{"gene_vocab": [...], "embeddings": FloatTensor[N, D], "available": BoolTensor[N]}` or a `{name: vector}` dictionary. You can convert any preprocessed `.h5ad` file directly into an scFPT `.pt` pack with:
+
+```bash
+python scripts/prepare_pack.py \
+  --h5ad path/to/dataset.h5ad \
+  --output data/replogle/index.pt \
+  --cond-col gene \
+  --split-col split \
+  --context-col cell_line \
+  --ctrl-label non-targeting
+```
+
+Update the relative paths under `"paths"` in `configs/*.json` to point to your local data directory.
 
 ---
 
