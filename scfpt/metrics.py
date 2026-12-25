@@ -42,9 +42,11 @@ def evaluate_condition_pair(
     Xt = torch.from_numpy(X)
     Yt = torch.from_numpy(Y)
 
-    # Pairwise Euclidean distances (exact float64)
+    # Pairwise Euclidean distances (exact float64, explicit zero diagonal)
     dxx = torch.cdist(Xt, Xt, p=2.0)
     dyy = torch.cdist(Yt, Yt, p=2.0)
+    dxx.fill_diagonal_(0.0)
+    dyy.fill_diagonal_(0.0)
     dxy = torch.cdist(Xt, Yt, p=2.0)
 
     dxy_mean = float(dxy.mean().item())

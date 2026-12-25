@@ -313,3 +313,41 @@ def collect_train_controls(data: dict[str, Any], train_groups: list[dict[str, An
         raise ValueError(f"No training control rows found for context {context_id}")
     idx = torch.tensor(rows, dtype=torch.long)
     return torch.as_tensor(data["counts"][idx], dtype=torch.float32).numpy()
+
+
+def collect_context_controls(
+    data: dict[str, Any],
+    train_groups: list[dict[str, Any]],
+    eval_groups: list[dict[str, Any]],
+    context_id: int,
+) -> tuple[np.ndarray, bool]:
+    """Return unperturbed control cells for a context and whether it was seen during training.
+
+    For seen contexts (few-shot), controls are drawn strictly from `train_groups`.
+    For unseen zero-shot cellular contexts, unperturbed target-context controls are drawn
+    from `eval_groups` (matching official STATE `map_controls=true`).
+    """
+    train_rows = sorted(
+        {
+            int(r)
+            for g in train_groups
+            if int(g["context"]) == int(context_id)
+            for r in torch.as_tensor(g["controls"]).tolist()
+        }
+    )
+    if train_rows:
+        idx = torch.tensor(train_rows, dtype=torch.long)
+        return torch.as_tensor(data["counts"][idx], dtype=torch.float32).numpy(), True
+
+    eval_rows = sorted(
+        {
+            int(r)
+            for g in eval_groups
+            if int(g["context"]) == int(context_id)
+            for r in torch.as_tensor(g["controls"]).tolist()
+        }
+    )
+    if not eval_rows:
+        raise ValueError(f"No control rows found for context {context_id} in train or eval groups")
+    idx = torch.tensor(eval_rows, dtype=torch.long)
+    return torch.as_tensor(data["counts"][idx], dtype=torch.float32).numpy(), False

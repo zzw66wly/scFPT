@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scfpt.config import scFPTConfig
-from scfpt.data import collect_train_controls, load_data_pack
+from scfpt.data import collect_context_controls, load_data_pack
 from scfpt.hurdle import fit_ctrl_hurdle_params, hurdle_support_project
 from scfpt.model import TransportConditions
 from scfpt.trainer import build_model_from_pack
@@ -51,12 +51,23 @@ def predict_split(
     if not eval_groups:
         raise ValueError(f"No groups found for split={split!r}")
 
-    # Fit Stage 3 Hurdle parameters strictly from training controls per context
+    # Fit Stage 3 Hurdle parameters (and dynamic target control-pool anchor for unseen zero-shot contexts)
     hurdle_params: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    if apply_hurdle:
-        for ctx_id in sorted({int(g["context"]) for g in eval_groups}):
-            ctrl_train = collect_train_controls(data, train_groups, ctx_id)
-            hurdle_params[ctx_id] = fit_ctrl_hurdle_params(ctrl_train)
+    for ctx_id in sorted({int(g["context"]) for g in eval_groups}):
+        is_unseen_ctx = not bool(model.train_ctrl_mean_valid[ctx_id])
+        if apply_hurdle or (is_unseen_ctx and cfg.model.eval_ctrl_pool_anchor):
+            ctrl_cells, seen_in_train = collect_context_controls(data, train_groups, eval_groups, ctx_id)
+            mu0, p0 = fit_ctrl_hurdle_params(ctrl_cells)
+            if apply_hurdle:
+                hurdle_params[ctx_id] = (mu0, p0)
+            if is_unseen_ctx and cfg.model.eval_ctrl_pool_anchor:
+                model.set_eval_dynamic_ctrl_mean(ctx_id, mu0)
+                src_n = int(model.train_ctrl_mean_valid.sum().item())
+                print(
+                    f"[Zero-Shot] Attached dynamic target control-pool anchor for unseen context {ctx_id} "
+                    f"({len(ctrl_cells)} controls, seen_in_train={seen_in_train}) "
+                    f"with output-space ensembling across {src_n} trained source contexts."
+                )
 
     gene_vocab = [str(x) for x in data["gene_vocab"]]
     gene_names = [str(x) for x in data["gene_names"]]

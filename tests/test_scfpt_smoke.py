@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+import sys
 import unittest
 
+import anndata as ad
 import numpy as np
 import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from scfpt.config import LossConfig, ModelConfig, TrainConfig, scFPTConfig
 from scfpt.hurdle import fit_ctrl_hurdle_params, hurdle_support_project
@@ -15,6 +21,7 @@ from scfpt.losses import scfpt_loss
 from scfpt.metrics import evaluate_condition_pair
 from scfpt.model import TransportConditions, scFPT
 from scfpt.trainer import train_scfpt
+from scripts.predict import predict_split
 
 
 def _make_synthetic_pack(
@@ -200,6 +207,99 @@ class TestScFPTSmoke(unittest.TestCase):
         self.assertIn("energy_u", m)
         self.assertIn("mmd2_unbiased", m)
         self.assertIn("zero_frac_mae", m)
+
+    def test_unseen_context_zeroshot_inference_and_predict(self) -> None:
+        """Verify Eq. (10) output-space source-context ensembling & dynamic control anchoring on an unseen cell line."""
+        with tempfile.TemporaryDirectory() as td:
+            tmpdir = Path(td)
+            rng = np.random.default_rng(11)
+            n_genes, n_targets, n_contexts = 32, 8, 4
+            all_rows, groups = [], []
+            cursor = 0
+            ctrl_pools = {}
+            for ctx in range(n_contexts):
+                ctrl = np.maximum(rng.normal(0.3 + 0.08 * ctx, 0.7, size=(32, n_genes)), 0.0).astype(np.float32)
+                all_rows.append(ctrl)
+                ctrl_pools[ctx] = torch.arange(cursor, cursor + len(ctrl), dtype=torch.long)
+                cursor += len(ctrl)
+
+            # Train strictly on contexts 0, 1, 2; hold out context 3 completely (zero-shot unseen cell line)
+            for ctx in range(3):
+                for tid in range(4):
+                    base_c = all_rows[ctx][:16]
+                    shift = rng.normal(0.0, 0.2, size=(1, n_genes)).astype(np.float32)
+                    treated = np.maximum(base_c + shift, 0.0).astype(np.float32)
+                    all_rows.append(treated)
+                    rows = torch.arange(cursor, cursor + len(treated), dtype=torch.long)
+                    cursor += len(treated)
+                    groups.append({"split": "train", "context": ctx, "genes": [tid], "mode": 0, "rows": rows, "controls": ctrl_pools[ctx]})
+
+            for tid in (0, 5):
+                treated = np.maximum(all_rows[3][:16] + 0.15, 0.0).astype(np.float32)
+                all_rows.append(treated)
+                rows = torch.arange(cursor, cursor + len(treated), dtype=torch.long)
+                cursor += len(treated)
+                groups.append({"split": "test", "context": 3, "genes": [tid], "mode": 0, "rows": rows, "controls": ctrl_pools[3]})
+
+            gene_names = [f"GENE_{i}" for i in range(n_genes)]
+            gene_vocab = [f"GENE_{i}" for i in range(n_targets)]
+            data_path = tmpdir / "zs_pack.pt"
+            torch.save(
+                {
+                    "counts": torch.from_numpy(np.concatenate(all_rows, axis=0)),
+                    "gene_names": gene_names,
+                    "gene_vocab": gene_vocab,
+                    "contexts": ["K562", "HepG2", "Jurkat", "RPE1"],
+                    "modes": ["CRISPRi"],
+                    "groups": groups,
+                },
+                data_path,
+            )
+            feat_path = tmpdir / "feat.pt"
+            torch.save(
+                {"gene_vocab": gene_vocab, "embeddings": torch.randn(n_targets, 24), "available": torch.ones(n_targets, dtype=torch.bool)},
+                feat_path,
+            )
+            cfg = scFPTConfig(
+                data_path=str(data_path),
+                features_path=str(feat_path),
+                aux_features_path="",
+                run_dir=str(tmpdir / "zs_run"),
+                model=ModelConfig(
+                    n_genes=n_genes, n_targets=n_targets, n_contexts=n_contexts, n_modes=1,
+                    width=32, depth=2, heads=4, population_depth=1, slots=8, feature_dim=24,
+                    aux_feature_dim=0, mean_hidden_dim=64, mean_num_queries=4, mean_basis_dim=8,
+                    mean_basis_orth_scale=0.0, cis_head=True, additive_combo=False, synergy_gate=False,
+                    eval_ctrl_pool_anchor=True,
+                ),
+                loss=LossConfig(mmd_genes=16, ot_iterations=10, ot_subspace_genes=16, ot_proximal_top_k=16),
+                train=TrainConfig(epochs=2, batch_size=4, set_size=16, lr=1e-3, device="cpu", precision="fp32", log_every=0, save_every=2),
+            )
+            ckpt_path = train_scfpt(cfg)
+            ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            self.assertEqual(ckpt["ema_state"]["train_ctrl_mean_valid"].tolist(), [True, True, True, False])
+
+            # Confirm zero-shot output is strictly invariant to untrained context_embedding[3]
+            feat_bank = torch.load(feat_path, map_location="cpu", weights_only=False)
+            model = scFPT(cfg.model, feat_bank["embeddings"], feat_bank["available"])
+            model.load_state_dict(ckpt["ema_state"], strict=True)
+            model.eval()
+            model.set_eval_dynamic_ctrl_mean(3, all_rows[3].mean(axis=0))
+
+            z0 = torch.from_numpy(all_rows[3][:16]).unsqueeze(0)
+            cond = TransportConditions(z0, torch.tensor([[5]]), torch.tensor([[0]]), torch.tensor([3]))
+            out_a = model.sample_bare(cond)
+            with torch.no_grad():
+                model.context_embedding.weight[3].fill_(999.0)
+            out_b = model.sample_bare(cond)
+            self.assertTrue(torch.equal(out_a, out_b))
+
+            # Verify end-to-end predict_split with Stage 3 Hurdle on unseen context 3
+            out_h5ad = tmpdir / "zs_pred.h5ad"
+            predict_split(ckpt_path, split="test", output_path=out_h5ad, apply_hurdle=True, device_str="cpu")
+            pred_ad = ad.read_h5ad(out_h5ad)
+            self.assertEqual(pred_ad.shape, (32, n_genes))
+            self.assertGreaterEqual(float(pred_ad.X.min()), 0.0)
 
 
 if __name__ == "__main__":

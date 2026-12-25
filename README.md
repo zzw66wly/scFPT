@@ -4,7 +4,8 @@ Official implementation of **scFPT** (*Single-Cell Factorized Population Transpo
 
 1. **Factor 1 — Gradient-Isolated Trans/Cis Mean Branch (`scfpt/model.py`)**: Fuses frozen primary perturbation embeddings (ESM-2 protein-sequence embeddings for genes or pretrained drug embeddings for chemical compounds) with zero-initialized GenePT literature embeddings, predicts global co-expression shifts over a training-set SVD basis ($U_{128}$) alongside a parallel `CisHead` self-effect bypass, and decomposes combinatorial perturbations (double-gene / two-drug) into additive single-perturbation shifts plus a symmetric, gene-wise sparse synergy gate.
 2. **Factor 2 — Zero-Preserving Nonnegative Base & 1-Step Proximal `EndpointDiT` (`scfpt/model.py`, `scfpt/ot.py`)**: Anchors transport to the detached Factor-1 mean target via bounded multiplicative scaling ($r_{\max}=2.0$) plus a nonnegative offset, then adds a zero-mean cell-level dispersion residual modulated by a learned gene-wise heterogeneity gate in a single forward pass trained with centered 1-to-1 Sinkhorn optimal transport.
-3. **Factor 3 — Training-Free Poisson-Inspired Hurdle Support Calibration (`scfpt/hurdle.py`)**: Restores exact binary zeros at export without retraining by anchoring target detection rates to training-control statistics $(\mu_{0,g}, p_{0,g})$ with $\gamma=1.0$ and deterministic Top-$k_g$ selection. The calibration module is model-agnostic and transfers directly to other continuous predictors (e.g., STATE-HVG, Linear Ridge).
+3. **Factor 3 — Training-Free Poisson-Inspired Hurdle Support Calibration (`scfpt/hurdle.py`)**: Restores exact binary zeros at export without retraining by anchoring target detection rates to unperturbed control statistics $(\mu_{0,g}, p_{0,g})$ with $\gamma=1.0$ and deterministic Top-$k_g$ selection. The calibration module is model-agnostic and transfers directly to other continuous predictors (e.g., STATE-SE, STATE-HVG, Linear Ridge, scDFM).
+4. **Zero-Shot Unseen-Cell-Line Inference (`scfpt/model.py`, `scripts/predict.py`)**: Without modifying the architecture or adding learnable parameters, unseen cellular contexts ($c^* \notin \mathcal{C}_{\mathrm{src}}$) average Factor-1 mean-shift predictions across all trained source-context embeddings in **output space** while anchoring basal expression and Stage-3 Hurdle calibration to unperturbed target-context controls (`map_controls=true`), and substitute the trained source-embedding centroid $\bar{e}_{\mathrm{src}}$ into `EndpointDiT`'s `adaLN-Zero` modulation.
 
 ---
 
@@ -17,7 +18,7 @@ scFPT/
 ├── requirements.txt           # Minimal Python dependencies
 ├── .gitignore                 # Excludes datasets, checkpoints, caches, and secrets
 ├── configs/
-│   ├── replogle.json          # Replogle 4-context cross-cell-line CRISPRi (80 epochs)
+│   ├── replogle.json          # Replogle 4-context few-shot & zero-shot CRISPRi (80 epochs)
 │   ├── norman.json            # Norman Holdout & Additive CRISPRa (180 epochs)
 │   └── combosciplex.json      # ComboSciPlex two-drug combinations (300 epochs)
 ├── scfpt/
@@ -36,7 +37,7 @@ scFPT/
 │   ├── apply_hurdle.py        # Apply standalone Poisson-Hurdle calibration to any baseline .h5ad
 │   └── evaluate.py            # Compute mean and single-cell distributional metrics
 └── tests/
-    └── test_scfpt_smoke.py    # End-to-end synthetic smoke tests (single-gene, double-gene, drug-pair)
+    └── test_scfpt_smoke.py    # End-to-end synthetic smoke tests (single-gene, double-gene, drug-pair, zero-shot)
 ```
 
 ---
@@ -112,7 +113,9 @@ python scripts/train.py --config configs/combosciplex.json
 
 Training computes all references (`train_ctrl_mean`, `train_mean_delta_ref`, SVD basis $U_{128}$, `target_to_panel_idx`, and training-only `single_delta_bank`) exclusively from `split == "train"` groups and saves `final.pt` (containing both raw and EMA weights) to `run_dir`.
 
-### 2. One-Step Inference & Stage 3 Hurdle Export
+### 2. One-Step Inference & Stage 3 Hurdle Export (Few-Shot & Unseen-Cell-Line Zero-Shot)
+
+`scripts/predict.py` automatically supports both **seen** cellular contexts (few-shot) and **unseen** cellular contexts (zero-shot leave-one-cell-line-out). For unseen contexts (`train_ctrl_mean_valid[c*] == False`), it automatically attaches the unperturbed target-context control-pool anchor $\mu_{0,c^*}$, performs parameter-free output-space context ensembling across trained source contexts in Factor 1, substitutes the source-embedding centroid $\bar{e}_{\mathrm{src}}$ into `EndpointDiT`, and anchors Stage 3 Poisson-Hurdle to $(\mu_{0,c^*}, p_{0,c^*})$:
 
 ```bash
 # Default: one-step transport + training-free Poisson-Hurdle calibration (gamma = 1.0)

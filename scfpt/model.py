@@ -480,6 +480,65 @@ class scFPT(nn.Module):
         self.single_delta_bank_valid: Tensor | None = None
         self.expose_single_deltas: bool = False
 
+        # Optional eval-only dynamic control-pool anchor for unseen zero-shot contexts (Eq. 10)
+        self.eval_dynamic_ctrl_mean: Tensor | None = None
+        self.eval_dynamic_ctrl_valid: Tensor | None = None
+
+    @torch.no_grad()
+    def set_eval_dynamic_ctrl_mean(self, context_id: int, ctrl_mean: Tensor) -> None:
+        """Attach an unperturbed target-context control pool mean mu_{0,c*} for zero-shot inference."""
+        if self.eval_dynamic_ctrl_mean is None or self.eval_dynamic_ctrl_valid is None:
+            self.eval_dynamic_ctrl_mean = torch.zeros_like(self.train_ctrl_mean)
+            self.eval_dynamic_ctrl_valid = torch.zeros_like(self.train_ctrl_mean_valid)
+        mu = torch.as_tensor(ctrl_mean, dtype=self.train_ctrl_mean.dtype, device=self.train_ctrl_mean.device)
+        self.eval_dynamic_ctrl_mean[int(context_id)] = mu
+        self.eval_dynamic_ctrl_valid[int(context_id)] = True
+
+    def _resolve_context_embedding(self, ctx_ids: Tensor) -> Tensor:
+        """Use learned context embedding for trained contexts and source centroid e_bar_src for unseen contexts."""
+        emb = self.context_embedding(ctx_ids)
+        if not self.training and bool(self.train_ctrl_mean_valid.any()):
+            valid = self.train_ctrl_mean_valid.to(ctx_ids.device)
+            mean_emb = self.context_embedding.weight[valid].mean(dim=0, keepdim=True)
+            emb = torch.where(valid[ctx_ids][:, None], emb, mean_emb.expand_as(emb))
+        return emb
+
+    def _compute_mean_delta_for_eval(
+        self,
+        population: Tensor,
+        tokens: Tensor,
+        mask: Tensor,
+        ctx_ids: Tensor,
+        target_ids: Tensor,
+        source_mean: Tensor,
+        source_std: Tensor,
+    ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None, Tensor | None, Tensor | None]:
+        """Factor-1 shift prediction with output-space source-context ensembling for unseen cell lines (Eq. 10)."""
+        ctx_vec = self._resolve_context_embedding(ctx_ids)
+        if self.training or not bool(self.train_ctrl_mean_valid.any()):
+            return self._compute_mean_delta(population, tokens, mask, ctx_vec, target_ids, source_mean, source_std)
+
+        valid = self.train_ctrl_mean_valid.to(ctx_ids.device)
+        unseen = ~valid[ctx_ids]
+        if not bool(unseen.any()):
+            return self._compute_mean_delta(population, tokens, mask, ctx_vec, target_ids, source_mean, source_std)
+
+        trained_ids = valid.nonzero(as_tuple=False).flatten().tolist()
+        delta_sum: Tensor | None = None
+        last_dtype = source_mean.dtype
+        for c_id in trained_ids:
+            e_c = self.context_embedding.weight[c_id : c_id + 1].expand(len(ctx_ids), -1)
+            out_c = self._compute_mean_delta(population, tokens, mask, e_c, target_ids, source_mean, source_std)
+            last_dtype = out_c[0].dtype
+            delta_sum = out_c[0].float() if delta_sum is None else (delta_sum + out_c[0].float())
+        ens_delta = (delta_sum / len(trained_ids)).to(last_dtype)
+
+        if bool((~unseen).any()):
+            seen_out = self._compute_mean_delta(population, tokens, mask, ctx_vec, target_ids, source_mean, source_std)
+            merged = torch.where(unseen[:, None], ens_delta, seen_out[0])
+            return merged, seen_out[1], seen_out[2], seen_out[3], seen_out[4], seen_out[5]
+        return ens_delta, None, None, None, None, None
+
     def _shrink_mean_delta(self, delta: Tensor, target_ids: Tensor) -> Tensor:
         """Project trans columns onto the training SVD basis U_128 while preserving cis columns."""
         s = float(self.cfg.mean_basis_orth_scale)
@@ -587,20 +646,28 @@ class scFPT(nn.Module):
             population = torch.where(dropped[:, None, None], self.null_population[None], population)
 
         tokens, mask, pert_summary = self.perturbation(conditions.target_ids, conditions.mode_ids, dropout=dropout)
-        ctx_vec = self.context_embedding(ctx_ids)
+        ctx_vec = self._resolve_context_embedding(ctx_ids)
         pooled_summary = population.mean(dim=1) + pert_summary + ctx_vec
 
         src_mean = z0.float().mean(dim=1)
         if not self.training and self.cfg.eval_ctrl_pool_anchor:
             valid_ctx = self.train_ctrl_mean_valid[ctx_ids]
             src_mean = torch.where(valid_ctx[:, None], self.train_ctrl_mean[ctx_ids].float(), src_mean)
+            if self.eval_dynamic_ctrl_mean is not None and self.eval_dynamic_ctrl_valid is not None:
+                dyn_valid = self.eval_dynamic_ctrl_valid.to(ctx_ids.device)[ctx_ids]
+                use_dyn = (~valid_ctx) & dyn_valid
+                src_mean = torch.where(
+                    use_dyn[:, None],
+                    self.eval_dynamic_ctrl_mean.to(ctx_ids.device)[ctx_ids].float(),
+                    src_mean,
+                )
         src_std = z0.float().std(dim=1, unbiased=False)
 
-        mean_delta, single_deltas, single_mask, synergy_gate, synergy_gate_mask, cis_delta = self._compute_mean_delta(
+        mean_delta, single_deltas, single_mask, synergy_gate, synergy_gate_mask, cis_delta = self._compute_mean_delta_for_eval(
             population,
             tokens,
             mask,
-            ctx_vec,
+            ctx_ids,
             conditions.target_ids,
             src_mean,
             src_std,
